@@ -151,11 +151,6 @@ export class WhatsAppSessionManager {
 
   async send(id: string, phone: string, message: string): Promise<SendOutcome> {
     this.assertId(id);
-    const session = this.sessions.get(id);
-
-    if (!session?.client || session.status !== 'ready' || !session.client.isReady()) {
-      return { ok: false, code: 'NOT_READY', message: 'La sesión de WhatsApp no está conectada.' };
-    }
 
     let target: PhoneNumber;
     try {
@@ -164,21 +159,84 @@ export class WhatsAppSessionManager {
       return { ok: false, code: 'INVALID_PHONE', message: error instanceof Error ? error.message : 'Número inválido.' };
     }
 
+    const first = await this.trySend(id, target, message);
+    if (first.ok || !first.stale) return first.outcome;
+
+    // WhatsApp Web reloaded inside the browser (detached frame / closed
+    // target): the client still says "ready" but is dead. Restart it with
+    // the stored credentials (no QR) and retry once.
+    const recovered = await this.restart(id);
+    if (!recovered) {
+      this.registry.logMessage(id, target.value, 'FAILED', first.detail.slice(0, 250));
+      return { ok: false, code: 'NOT_READY', message: 'La sesión de WhatsApp se reinició y no volvió a conectarse. Revisa la vinculación.' };
+    }
+
+    const retry = await this.trySend(id, target, message);
+    if (!retry.ok) this.registry.logMessage(id, target.value, 'FAILED', retry.detail.slice(0, 250));
+    return retry.outcome;
+  }
+
+  /** Browser-level failures that a fresh client fixes. */
+  static isStaleBrowserError(detail: string): boolean {
+    return /detached Frame|Session closed|Target closed|Execution context was destroyed|Protocol error|page has been closed/i.test(detail);
+  }
+
+  private async trySend(
+    id: string,
+    target: PhoneNumber,
+    message: string,
+  ): Promise<{ ok: true; outcome: SendOutcome } | { ok: false; stale: boolean; detail: string; outcome: SendOutcome }> {
+    const session = this.sessions.get(id);
+
+    if (!session?.client || session.status !== 'ready' || !session.client.isReady()) {
+      const outcome: SendOutcome = { ok: false, code: 'NOT_READY', message: 'La sesión de WhatsApp no está conectada.' };
+      return { ok: false, stale: false, detail: 'NOT_READY', outcome };
+    }
+
     try {
       const numberId = await session.client.getNumberId(target.value);
       if (!numberId) {
         this.registry.logMessage(id, target.value, 'FAILED', 'NOT_ON_WHATSAPP');
-        return { ok: false, code: 'NOT_ON_WHATSAPP', message: 'El número no tiene WhatsApp.' };
+        return { ok: true, outcome: { ok: false, code: 'NOT_ON_WHATSAPP', message: 'El número no tiene WhatsApp.' } };
       }
 
       await session.client.sendText(target.chatId, message);
       this.registry.logMessage(id, target.value, 'SENT');
-      return { ok: true, phone: target.formatted };
+      return { ok: true, outcome: { ok: true, phone: target.formatted } };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      this.registry.logMessage(id, target.value, 'FAILED', detail.slice(0, 250));
-      return { ok: false, code: 'SEND_FAILED', message: 'No fue posible enviar el mensaje.' };
+      const stale = WhatsAppSessionManager.isStaleBrowserError(detail);
+      if (!stale) this.registry.logMessage(id, target.value, 'FAILED', detail.slice(0, 250));
+      return { ok: false, stale, detail, outcome: { ok: false, code: 'SEND_FAILED', message: 'No fue posible enviar el mensaje.' } };
     }
+  }
+
+  /** Destroys the dead client and starts a new one; true when it is ready again. */
+  private async restart(id: string, timeoutMs = 45_000): Promise<boolean> {
+    const session = this.sessions.get(id);
+    if (!session) return false;
+
+    const dead = session.client;
+    session.client = null;
+    session.status = 'disconnected';
+    session.qr = null;
+    await dead?.destroy().catch(() => undefined);
+
+    try {
+      await this.start(id);
+    } catch {
+      return false;
+    }
+
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const current = this.sessions.get(id);
+      if (current?.status === 'ready' && current.client?.isReady()) return true;
+      // A QR means the stored credentials were lost: needs a human.
+      if (!current?.client || current.status === 'disconnected' || current.qr) return false;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return false;
   }
 
   /** Unlinks the device and forgets the session. */

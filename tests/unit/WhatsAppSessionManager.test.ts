@@ -138,3 +138,65 @@ describe('apiKeyGuard', () => {
     expect(run(apiKeyGuard({ apiKey: '', production: false }), undefined)).toEqual({ status: 200, next: 1 });
   });
 });
+
+describe('WhatsAppSessionManager · recuperación de navegador obsoleto', () => {
+  /** Restored client: credentials stored, becomes ready without QR. */
+  class RestoredClient implements ManagedClient {
+    ready = false;
+    sent: string[] = [];
+    destroyed = false;
+    constructor(private readonly observer: QrObserverPort, private readonly failWith: string | null) {}
+    async initialize(): Promise<void> { this.ready = true; this.observer.onStatusChanged('ready'); }
+    isReady(): boolean { return this.ready; }
+    async getNumberId(phone: string) { return { user: phone, server: 'c.us' }; }
+    async sendText(chatId: string) {
+      if (this.failWith) throw new Error(this.failWith);
+      this.sent.push(chatId);
+    }
+    async sendMedia(): Promise<void> { /* not used */ }
+    async destroy(): Promise<void> { this.destroyed = true; this.ready = false; }
+  }
+
+  const build = (errors: Array<string | null>) => {
+    const registry = new MemoryRegistry();
+    const created: RestoredClient[] = [];
+    const manager = new WhatsAppSessionManager((_id, observer) => {
+      const client = new RestoredClient(observer, errors[created.length] ?? null);
+      created.push(client);
+      return client;
+    }, registry);
+    return { manager, registry, created };
+  };
+
+  it('ante "detached Frame" reinicia la sesión y reintenta una vez', async () => {
+    const { manager, created, registry } = build(["Attempted to use detached Frame 'ABC'."]);
+    await manager.start('vt_s');
+    await vi.waitFor(() => expect(manager.get('vt_s')?.status).toBe('ready'));
+
+    await expect(manager.send('vt_s', '3001234567', 'hola')).resolves.toMatchObject({ ok: true });
+
+    expect(created).toHaveLength(2);
+    expect(created[0].destroyed).toBe(true);
+    expect(created[1].sent).toHaveLength(1);
+    expect(registry.messages.map((m) => m.status)).toEqual(['SENT']);
+  });
+
+  it('errores que no son del navegador no reinician la sesión', async () => {
+    const { manager, created } = build(['rate-overlimit']);
+    await manager.start('vt_s');
+    await vi.waitFor(() => expect(manager.get('vt_s')?.status).toBe('ready'));
+
+    await expect(manager.send('vt_s', '3001234567', 'hola')).resolves.toMatchObject({ ok: false, code: 'SEND_FAILED' });
+    expect(created).toHaveLength(1);
+  });
+
+  it('si tras reiniciar sigue fallando, informa sin bucles', async () => {
+    const stale = 'Protocol error (Runtime.callFunctionOn): Session closed.';
+    const { manager, created } = build([stale, stale]);
+    await manager.start('vt_s');
+    await vi.waitFor(() => expect(manager.get('vt_s')?.status).toBe('ready'));
+
+    await expect(manager.send('vt_s', '3001234567', 'hola')).resolves.toMatchObject({ ok: false, code: 'SEND_FAILED' });
+    expect(created).toHaveLength(2);
+  });
+})
