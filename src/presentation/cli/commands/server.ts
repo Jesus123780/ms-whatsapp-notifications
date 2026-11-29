@@ -6,6 +6,8 @@ import { SQLiteCampaignRepository } from '../../../infrastructure/database/repos
 import { SQLiteMessageJobRepository } from '../../../infrastructure/database/repositories/SQLiteMessageJobRepository';
 import { Logger } from '../../../infrastructure/logger/Logger';
 import { APP_NAME } from '../../../shared/constants/messages';
+import { WhatsAppSessionManager } from '../../../application/services/WhatsAppSessionManager';
+import { SQLiteSessionRegistry } from '../../../infrastructure/database/repositories/SQLiteSessionRegistry';
 
 let isShuttingDown = false;
 let activeClient: WhatsAppWebClient | null = null;
@@ -31,7 +33,20 @@ async function main(): Promise<void> {
   const campaignRepo = new SQLiteCampaignRepository(database.getConnection());
   const messageJobRepo = new SQLiteMessageJobRepository(database.getConnection());
 
+  const sessionManager = new WhatsAppSessionManager(
+    (sessionId, observer) => new WhatsAppWebClient({
+      clientId: sessionId,
+      qrObservers: [observer],
+      printQrToTerminal: false,
+      initTimeoutMs: config.sessionQrTimeoutMs,
+    }),
+    new SQLiteSessionRegistry(database.getConnection()),
+    config.maxSessions,
+  );
+
   const httpServer = new HttpServer({
+    internalApiKey: config.internalApiKey,
+    production: config.nodeEnv === 'production',
     port: config.httpPort,
     corsOrigin: config.corsOrigin,
     minDelayMs: config.minDelayBetweenMessagesMs,
@@ -43,16 +58,21 @@ async function main(): Promise<void> {
     getWhatsAppClient: () => activeClient,
     messageJobRepo,
     campaignRepo,
+    sessionManager,
   });
 
   await httpServer.start();
+
+  // Tenant sessions linked before the restart.
+  void sessionManager.restore();
 
   process.on('SIGINT', () => {
     isShuttingDown = true;
     Logger.blank();
     Logger.info('Cerrando...');
-    database.close();
-    void httpServer.stop().then(() => {
+    // Close every tenant browser before exiting to avoid orphan Chromium processes.
+    void Promise.allSettled([sessionManager.shutdown(), httpServer.stop()]).then(() => {
+      database.close();
       Logger.success('Servidor cerrado correctamente');
       process.exit(0);
     });

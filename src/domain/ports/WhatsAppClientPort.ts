@@ -10,4 +10,6 @@ export interface WhatsAppClientPort {
   sendText(chatId: string, message: string): Promise<void>;
   sendMedia(chatId: string, mediaPath: string, caption?: string): Promise<void>;
   destroy(): Promise<void>;
+  getOwnPhone?(): string | null;
+  logout?(): Promise<void>;
 }

@@ -16,10 +16,14 @@ import { Logger } from '../../infrastructure/logger/Logger';
 import { sleep, randomDelay } from '../../shared/utils/delay';
 import { ValidationError } from '../../shared/errors';
 import xlsx from 'xlsx';
+import { WhatsAppSessionManager } from '../../application/services/WhatsAppSessionManager';
+import { apiKeyGuard, registerSessionRoutes } from './sessionRoutes';
 import { WhatsAppMessageDirection, WhatsAppMessageStatsService } from '../../application/services/WhatsAppMessageStatsService';
 
 export interface HttpServerOptions {
   port: number;
+  internalApiKey?: string;
+  production?: boolean;
   corsOrigin: string;
   minDelayMs: number;
   maxDelayMs: number;
@@ -30,6 +34,7 @@ export interface HttpServerDependencies {
   getWhatsAppClient: () => WhatsAppClientPort | null;
   messageJobRepo: MessageJobRepository;
   campaignRepo: CampaignRepository;
+  sessionManager?: WhatsAppSessionManager;
 }
 
 export class HttpServer implements QrObserverPort {
@@ -151,6 +156,16 @@ export class HttpServer implements QrObserverPort {
   }
 
   private registerRoutes(): void {
+    // Multi-session API (backend only, x-api-key)
+    registerSessionRoutes(
+      this.app,
+      () => this.deps?.sessionManager ?? null,
+      apiKeyGuard({
+        apiKey: this.options.internalApiKey ?? '',
+        production: this.options.production ?? false,
+      }),
+    );
+
     // GET /api/qr
     this.app.get('/api/qr', (_req: Request, res: Response) => {
       if (this.currentStatus === 'ready') {

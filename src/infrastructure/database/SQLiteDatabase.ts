@@ -57,6 +57,27 @@ export class SQLiteDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_message_jobs_campaign_status
         ON message_jobs(campaign_id, status);
+
+      CREATE TABLE IF NOT EXISTS wa_sessions (
+        id TEXT PRIMARY KEY,
+        phone TEXT,
+        last_status TEXT NOT NULL DEFAULT 'disconnected',
+        linked INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS wa_session_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        phone TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_wa_session_messages_session
+        ON wa_session_messages(session_id, created_at);
     `);
   }
 }

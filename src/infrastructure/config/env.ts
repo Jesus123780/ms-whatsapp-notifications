@@ -26,6 +26,9 @@ export interface AppConfig {
   maxRetries: number;
   httpPort: number;
   corsOrigin: string;
+  internalApiKey: string;
+  maxSessions: number;
+  sessionQrTimeoutMs: number;
 }
 
 function getEnvString(key: string, defaultValue?: string): string {
@@ -83,5 +86,8 @@ export function loadConfig(): AppConfig {
     maxRetries: getEnvNumber('MAX_RETRIES', 2),
     httpPort: getEnvNumber('HTTP_PORT', 3001),
     corsOrigin: getEnvString('CORS_ORIGIN', 'http://localhost:3000'),
+    internalApiKey: process.env.INTERNAL_API_KEY ?? '',
+    maxSessions: getEnvNumber('MAX_SESSIONS', 20),
+    sessionQrTimeoutMs: getEnvNumber('SESSION_QR_TIMEOUT_MS', 120000),
   };
 }

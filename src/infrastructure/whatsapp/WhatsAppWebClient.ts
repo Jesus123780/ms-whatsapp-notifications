@@ -14,6 +14,10 @@ import { Logger } from '../logger/Logger';
 export interface WhatsAppWebClientOptions {
   clientId: string;
   qrObservers?: QrObserverPort[];
+  /** Prints the QR in the terminal. Disabled for tenant sessions (log leakage). */
+  printQrToTerminal?: boolean;
+  /** Milliseconds to wait for the QR to be scanned. */
+  initTimeoutMs?: number;
 }
 
 export class WhatsAppWebClient implements WhatsAppClientPort {
@@ -21,10 +25,14 @@ export class WhatsAppWebClient implements WhatsAppClientPort {
   private ready = false;
   private readonly clientId: string;
   private readonly qrObservers: QrObserverPort[];
+  private readonly printQr: boolean;
+  private readonly initTimeoutMs: number;
 
   constructor(options: WhatsAppWebClientOptions) {
     this.clientId = options.clientId;
     this.qrObservers = options.qrObservers ?? [];
+    this.printQr = options.printQrToTerminal ?? true;
+    this.initTimeoutMs = options.initTimeoutMs ?? 120_000;
     this.client = new Client({
       authStrategy: new LocalAuth({
         clientId: options.clientId,
@@ -50,10 +58,15 @@ export class WhatsAppWebClient implements WhatsAppClientPort {
 
     return new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        reject(new WhatsAppError('Timeout esperando que WhatsApp se inicialice (120s)'));
-      }, 120_000);
+        reject(new WhatsAppError(`Timeout esperando que WhatsApp se inicialice (${Math.round(this.initTimeoutMs / 1000)}s)`));
+      }, this.initTimeoutMs);
 
       this.client.on('qr', (qr: string) => {
+        if (!this.printQr) {
+          this.notifyStatus('qr_pending');
+          this.notifyQr(qr);
+          return;
+        }
         Logger.header('WHATSAPP LOGIN');
         Logger.info('Escanea el siguiente código QR con WhatsApp:');
         Logger.blank();
@@ -173,6 +186,25 @@ export class WhatsAppWebClient implements WhatsAppClientPort {
     await this.client.sendMessage(chatId, media, {
       caption: caption ?? '',
     });
+  }
+
+  /** Number linked to this session (digits only), once ready. */
+  getOwnPhone(): string | null {
+    const info = (this.client as unknown as { info?: { wid?: { user?: string } } }).info;
+    return info?.wid?.user ?? null;
+  }
+
+  /** Unlinks the device from WhatsApp and removes the local credentials. */
+  async logout(): Promise<void> {
+    try {
+      if (this.ready) {
+        await this.client.logout();
+      }
+    } catch {
+      // The session may already be closed on the phone.
+    }
+    await this.destroy();
+    this.clearSessionData();
   }
 
   async destroy(): Promise<void> {
