@@ -66,17 +66,28 @@ async function main(): Promise<void> {
   // Tenant sessions linked before the restart.
   void sessionManager.restore();
 
-  process.on('SIGINT', () => {
+  const shutdown = (): void => {
+    if (isShuttingDown) return;
     isShuttingDown = true;
     Logger.blank();
     Logger.info('Cerrando...');
     // Close every tenant browser before exiting to avoid orphan Chromium processes.
-    void Promise.allSettled([sessionManager.shutdown(), httpServer.stop()]).then(() => {
+    void Promise.allSettled([sessionManager.shutdown(), activeClient?.destroy(), httpServer.stop()]).then(() => {
       database.close();
       Logger.success('Servidor cerrado correctamente');
       process.exit(0);
     });
-  });
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  // Launched by the desktop app (POS_WHATSAPP_BOOT_ID): it keeps our stdin open.
+  // When it closes the pipe (orderly stop on every OS) or dies, shut down too.
+  if (process.env.POS_WHATSAPP_BOOT_ID) {
+    process.stdin.on('end', shutdown);
+    process.stdin.on('close', shutdown);
+    process.stdin.on('error', shutdown);
+    process.stdin.resume();
+  }
 
   Logger.blank();
   Logger.info('Inicializando WhatsApp...');
