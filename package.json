@@ -1,6 +1,6 @@
 {
   "name": "il-salone-whatsapp-sender",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "WhatsApp Local Sender for Il Salone Barbershop - Controlled message sending via WhatsApp Web",
   "main": "dist/index.js",
   "scripts": {

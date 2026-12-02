@@ -17,7 +17,7 @@ import { sleep, randomDelay } from '../../shared/utils/delay';
 import { ValidationError } from '../../shared/errors';
 import xlsx from 'xlsx';
 import { WhatsAppSessionManager } from '../../application/services/WhatsAppSessionManager';
-import { apiKeyGuard, registerSessionRoutes } from './sessionRoutes';
+import { apiKeyGuard, apiKeyMatches, registerSessionRoutes } from './sessionRoutes';
 import { WhatsAppMessageDirection, WhatsAppMessageStatsService } from '../../application/services/WhatsAppMessageStatsService';
 
 export interface HttpServerOptions {
@@ -54,6 +54,9 @@ export class HttpServer implements QrObserverPort {
     this.options = options;
     this.app = express();
 
+    if (process.env.POS_WHATSAPP_BOOT_ID) {
+      this.app.use(apiKeyGuard({ apiKey: options.internalApiKey ?? '', production: true }));
+    }
     this.app.use(cors({ origin: options.corsOrigin, credentials: true }));
     this.app.use(express.json());
 
@@ -93,10 +96,20 @@ export class HttpServer implements QrObserverPort {
   }
 
   start(): Promise<void> {
-    return new Promise((resolve) => {
-      this.server = http.createServer(this.app);
+    return new Promise((resolve, reject) => {
+      if (this.server) { reject(new Error('El servicio ya está iniciado')); return; }
+      const server = http.createServer(this.app);
+      this.server = server;
 
-      this.wss = new WebSocketServer({ server: this.server });
+      const desktop = Boolean(process.env.POS_WHATSAPP_BOOT_ID);
+      this.wss = new WebSocketServer({
+        server: this.server,
+        verifyClient: desktop ? ({ req }: { req: http.IncomingMessage }) => {
+          const apiKey = this.options.internalApiKey;
+          const provided = req.headers['x-api-key'];
+          return Boolean(apiKey && typeof provided === 'string' && apiKeyMatches(provided, apiKey));
+        } : undefined,
+      });
       this.wss.on('connection', (ws: WebSocket) => {
         ws.send(
           JSON.stringify({
@@ -114,14 +127,29 @@ export class HttpServer implements QrObserverPort {
         );
       });
 
-      this.server.listen(this.port, () => {
-        Logger.success(`HTTP Server escuchando en http://localhost:${this.port}`);
+      const host = process.env.HTTP_BIND_HOST || '127.0.0.1';
+      const onError = (error: Error) => {
+        this.wss?.close();
+        this.wss = null;
+        this.server = null;
+        reject(error);
+      };
+      server.once('error', onError);
+      server.listen(this.port, host, () => {
+        server.off('error', onError);
+        const address = server.address();
+        if (!address || typeof address === 'string') { onError(new Error('Puerto no confirmado')); return; }
+        const port = address.port;
+        if (process.env.POS_WHATSAPP_BOOT_ID) {
+          console.log(JSON.stringify({ instance: process.env.POS_WHATSAPP_BOOT_ID, port }));
+        }
+        Logger.success(`HTTP Server escuchando en http://localhost:${port}`);
         Logger.info('Endpoints disponibles:');
-        Logger.info(`  GET  http://localhost:${this.port}/api/qr`);
-        Logger.info(`  GET  http://localhost:${this.port}/api/status`);
-        Logger.info(`  POST http://localhost:${this.port}/api/send`);
-        Logger.info(`  POST http://localhost:${this.port}/api/campaign`);
-        Logger.info(`  WS   ws://localhost:${this.port}`);
+        Logger.info(`  GET  http://localhost:${port}/api/qr`);
+        Logger.info(`  GET  http://localhost:${port}/api/status`);
+        Logger.info(`  POST http://localhost:${port}/api/send`);
+        Logger.info(`  POST http://localhost:${port}/api/campaign`);
+        Logger.info(`  WS   ws://localhost:${port}`);
         resolve();
       });
     });
@@ -130,10 +158,14 @@ export class HttpServer implements QrObserverPort {
   stop(): Promise<void> {
     return new Promise((resolve) => {
       if (this.wss) {
+        for (const client of this.wss.clients) client.terminate();
         this.wss.close();
+        this.wss = null;
       }
       if (this.server) {
-        this.server.close(() => resolve());
+        const server = this.server;
+        this.server = null;
+        server.close(() => resolve());
       } else {
         resolve();
       }

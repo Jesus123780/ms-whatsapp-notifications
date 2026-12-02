@@ -9,7 +9,7 @@ export interface ApiKeyGuardOptions {
   production: boolean;
 }
 
-const safeEqual = (a: string, b: string): boolean => {
+export const apiKeyMatches = (a: string, b: string): boolean => {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
@@ -37,7 +37,7 @@ export const apiKeyGuard = ({ apiKey, production }: ApiKeyGuardOptions) => {
     }
 
     const provided = req.header('x-api-key') ?? '';
-    if (!provided || !safeEqual(provided, apiKey)) {
+    if (!provided || !apiKeyMatches(provided, apiKey)) {
       res.status(401).json({ error: 'No autorizado.' });
       return;
     }
