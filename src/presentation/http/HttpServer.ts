@@ -17,7 +17,7 @@ import { sleep, randomDelay } from '../../shared/utils/delay';
 import { ValidationError } from '../../shared/errors';
 import xlsx from 'xlsx';
 import { WhatsAppSessionManager } from '../../application/services/WhatsAppSessionManager';
-import { apiKeyGuard, registerSessionRoutes } from './sessionRoutes';
+import { apiKeyGuard, apiKeyMatches, registerSessionRoutes } from './sessionRoutes';
 import { WhatsAppMessageDirection, WhatsAppMessageStatsService } from '../../application/services/WhatsAppMessageStatsService';
 
 export interface HttpServerOptions {
@@ -54,6 +54,9 @@ export class HttpServer implements QrObserverPort {
     this.options = options;
     this.app = express();
 
+    if (process.env.POS_WHATSAPP_BOOT_ID) {
+      this.app.use(apiKeyGuard({ apiKey: options.internalApiKey ?? '', production: true }));
+    }
     this.app.use(cors({ origin: options.corsOrigin, credentials: true }));
     this.app.use(express.json());
 
@@ -98,7 +101,15 @@ export class HttpServer implements QrObserverPort {
       const server = http.createServer(this.app);
       this.server = server;
 
-      this.wss = new WebSocketServer({ server: this.server });
+      const desktop = Boolean(process.env.POS_WHATSAPP_BOOT_ID);
+      this.wss = new WebSocketServer({
+        server: this.server,
+        verifyClient: desktop ? ({ req }: { req: http.IncomingMessage }) => {
+          const apiKey = this.options.internalApiKey;
+          const provided = req.headers['x-api-key'];
+          return Boolean(apiKey && typeof provided === 'string' && apiKeyMatches(provided, apiKey));
+        } : undefined,
+      });
       this.wss.on('connection', (ws: WebSocket) => {
         ws.send(
           JSON.stringify({

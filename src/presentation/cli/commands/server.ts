@@ -102,6 +102,7 @@ async function connectionLoop(clientId: string, httpServer: HttpServer): Promise
     const whatsAppClient = new WhatsAppWebClient({
       clientId,
       qrObservers: [httpServer],
+      printQrToTerminal: !process.env.POS_WHATSAPP_BOOT_ID,
     });
 
     activeClient = whatsAppClient;
